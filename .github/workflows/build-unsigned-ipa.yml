@@ -1,0 +1,96 @@
+name: Build unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-unsigned-ipa.yml"
+      - "app/**"
+      - "ish-arm64/**"
+      - "rootfs/**"
+      - "scripts/**"
+      - "DSH.xcodeproj/**"
+      - "Makefile"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # The project requires an Apple-Silicon macOS host to build its ARM64 guest.
+    runs-on: macos-26
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Select installed Xcode
+        run: |
+          echo "Available Xcode:"
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          xcodebuild -version
+          sudo xcode-select -s "$(xcode-select -p)"
+          sudo xcodebuild -license accept
+
+      - name: Install build dependencies
+        run: |
+          brew update
+          brew install meson ninja lld
+          gem install xcodeproj
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+          node --version
+          npm --version
+          ld.lld --version
+
+      - name: Build ARM64 iSH emulator
+        run: make emulator
+
+      - name: Build bundled Alpine + Node + DSH root filesystem
+        run: make rootfs
+
+      - name: Generate Xcode project
+        run: make project
+
+      - name: Build app without signing
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project DSH.xcodeproj \
+            -scheme DSH \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DSH_DEVELOPMENT_TEAM="" \
+            build | tee build/xcodebuild.log
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="build/DerivedData/Build/Products/Release-iphoneos/DSH.app"
+          test -d "$APP" || { echo "DSH.app was not produced"; exit 1; }
+          mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/DSH.app
+          (cd build/ipa && /usr/bin/zip -qry ../DSH-unsigned.ipa Payload)
+          test -s build/DSH-unsigned.ipa
+          shasum -a 256 build/DSH-unsigned.ipa
+          ls -lh build/DSH-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: DSH-unsigned-IPA
+          path: build/DSH-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
