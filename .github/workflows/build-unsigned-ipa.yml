@@ -32,11 +32,11 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          xcodebuild -version | grep -Eq '^Xcode 27(\\.|$)' || {
-            echo "This workflow requires Xcode 27."
-            exit 1
-          }
-          xcodebuild -showsdks
+          XCODE_VERSION="$(xcodebuild -version | head -n 1)"
+          case "$XCODE_VERSION" in
+            "Xcode 27"*) ;;
+            *) echo "This workflow requires Xcode 27; found: $XCODE_VERSION"; exit 1 ;;
+          esac
           sudo xcodebuild -license accept
 
       - name: Install build dependencies
